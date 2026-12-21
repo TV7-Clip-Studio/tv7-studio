@@ -6,9 +6,15 @@ import SubtitleControls from "./components/SubtitleControls";
 import { defaultSubtitleStyle, normalizeSubtitleStyle, withWordTiming, colorForClip, subtitleColors, wordGroups, highlightedWords, type SubtitleStyle } from "./subtitles";
 import "./App.css";
 import { releaseSlot, nextFreeSlots, shuffledUniqueClips } from "./schedule";
+import ProducerSettingsImport from "./components/ProducerSettingsImport";
+import type { ProducerSettings } from "./producer-settings";
+import type { Asset as ProjectAsset } from "./campaigns";
+import { selectedSource, batchSummary } from "./campaigns";
 import { accountSession, saveSession, sessionChanged, sessionToken, type AccountSession } from "./session";
 
 const RemixStudio = lazy(() => import("./remix/RemixStudio"));
+const CampaignLibrary = lazy(() => import("./components/CampaignLibrary"));
+const CampaignWorkspace = lazy(() => import("./components/CampaignWorkspace"));
 
 import {shuffledRecipe,shuffleErrorSummary} from "./remix/shuffle";
 import {patchBatchClip} from "./batch-state";
@@ -119,7 +125,7 @@ type LibraryVideo = {
 };
 type UnlinkedClip = { path: string; name: string; size_bytes: number };
 type LibraryGroup = { key: string; title: string; copies: LibraryVideo[]; primary: LibraryVideo; clipCount: number; readyCount: number; identical: boolean; latest: number };
-type CreatorProfile = { id: string; name: string; channelUrl: string; defaultClipCount: number; daysBetweenPosts: number; instagramHandle: string; tiktokHandle: string; subtitleStyle?: SubtitleStyle };
+type CreatorProfile = { id: string; name: string; channelUrl: string; defaultClipCount: number; daysBetweenPosts: number; instagramHandle: string; tiktokHandle: string; subtitleStyle?: SubtitleStyle; producerSettings?: ProducerSettings };
 type CreatorWorkspace = { profiles: CreatorProfile[]; activeProfileId: string; projectAssignments: Record<string, string> };
 type BackendAsset = {
   asset_id: number;
@@ -186,7 +192,7 @@ type SavedPlan = { ownerEmail: string; profileId: string; platform: string; targ
 type DirectYouTubeReview = { profileId: string; clipId: string; localClipId: string; outputPath: string; destinationRef: string; destinationName: string; channelId: string; title: string; description: string; mode: "private_now" | "publish_later"; publishAt: string | null; idempotencyKey: string };
 type DirectUploadReceipt = { ownerEmail: string; review: DirectYouTubeReview; uploadId?: number; remoteVideoId?: string; providerStatus?: string; status: "ready" | "creating" | "transferring" | "verifying" | "processing" | "verified" | "error"; error?: string };
 type BackendDirectUpload = { idempotency_key: string; upload_id: number; creator_profile_id: string; target_account_ref: string; local_clip_id: string; checksum_sha256?: string; title: string; scheduled_at: string | null; status: string; remote_video_id: string | null; last_error: string | null };
-type Page = "overview" | "ingest" | "library" | "editor" | "profile" | "schedule";
+type Page = "overview" | "ingest" | "library" | "editor" | "profile" | "schedule" | "campaigns";
 type EngineConnection = { base_url: string; token: string };
 const channelStorageKey = "tv7-channel-batch-v1";
 const schedulePlanStorageKey = "tv7-channel-schedule-plan-v1";
@@ -469,7 +475,8 @@ export default function App() {
   const autoSeekedClip = useRef<string | null>(null);
   const previewRangeEnd = useRef<number | null>(null);
   const selectedClipIdRef = useRef<string | null>(null);
-  const [page, setPage] = useState<Page>("overview");
+  const [page, setPage] = useState<Page>("library");
+  useEffect(() => { window.scrollTo({top:0}); }, [page]);
   const [profiles, setProfiles] = useState<CreatorProfile[]>(loadProfiles);
   const [activeProfileId, setActiveProfileId] = useState(() => window.localStorage.getItem("tv7-active-profile-v1") || "personal");
   const activeProfileIdRef = useRef(activeProfileId);
@@ -477,6 +484,8 @@ export default function App() {
   const [projectAssignments, setProjectAssignments] = useState<Record<string, string>>(loadAssignments);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(false);
   const [workspaceError, setWorkspaceError] = useState("");
+  const workspaceTimer = useRef<number | undefined>(undefined);
+  const [producerSettingsBusy, setProducerSettingsBusy] = useState(false);
   const workspaceWrite = useRef<Promise<void>>(Promise.resolve());
   const [editingTitleKey, setEditingTitleKey] = useState<string | null>(null);
   const [titleDraft, setTitleDraft] = useState("");
@@ -532,8 +541,32 @@ export default function App() {
         } catch (error) { setWorkspaceError(String(error)); }
       });
     }, 400);
+    workspaceTimer.current = timer;
     return () => window.clearTimeout(timer);
   }, [base, token, workspaceLoaded, profiles, activeProfileId, projectAssignments]);
+  async function applyProducerSettings(settings: ProducerSettings) {
+    setProducerSettingsBusy(true);
+    window.clearTimeout(workspaceTimer.current);
+    const updated = profiles.map(profile => profile.id === activeProfileId ? {
+      ...profile, name: settings.display_name, producerSettings: settings,
+      subtitleStyle: normalizeSubtitleStyle({ ...normalizeSubtitleStyle(profile.subtitleStyle), preset: settings.creative_defaults.caption_style }),
+      instagramHandle: settings.destinations.find(d => d.platform === "instagram")?.account_ref.replace(/^instagram:/, "") ?? profile.instagramHandle,
+      tiktokHandle: settings.destinations.find(d => d.platform === "tiktok")?.account_ref.replace(/^tiktok:/, "") ?? profile.tiktokHandle,
+    } : profile);
+    const write = workspaceWrite.current.catch(() => undefined).then(async () => {
+      const saved = await request<CreatorWorkspace>(base, token, "/v1/workspace", { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ profiles: updated, activeProfileId, projectAssignments }) });
+      if (!saved.profiles.find(profile => profile.id === activeProfileId)?.producerSettings) throw new Error("Update Engine before importing producer settings.");
+      setProfiles(saved.profiles);
+    });
+    workspaceWrite.current = write;
+    try { await write; } finally { setProducerSettingsBusy(false); }
+  }
+  async function openProjectMaster(asset: ProjectAsset) {
+    const info = await request<{media_path:string;size_bytes:number}>(base, token, "/v1/project-assets/" + asset.sha256 + "/info");
+    const sources = await request<LibraryVideo[]>(base, token, "/v1/library/videos");
+    const existing = sources.find(source => source.media_path === info.media_path);
+    await openLibraryVideo(existing ?? { media_path:info.media_path,title:asset.title,source_url:null,duration_seconds:asset.media?.duration_seconds??null,size_bytes:info.size_bytes,transcript_path:null,clips:[],recovered:false });
+  }
   const [engineStartError, setEngineStartError] = useState("");
   useEffect(() => {
     if (!isTauri()) return;
@@ -644,6 +677,8 @@ export default function App() {
   const [jobs, setJobs] = useState<BatchJob[]>(restoredChannelBatch.jobs);
   const [batchVideos, setBatchVideos] = useState<Record<string, BatchVideo>>(restoredChannelBatch.videos);
   const startedBatchVideos = useRef(new Set([...Object.keys(restoredChannelBatch.videos),...restoredChannelBatch.jobs.map(item=>item.jobId)]));
+  const [campaignStartView, setCampaignStartView] = useState<"watch" | "release">("watch");
+  const [selectedCampaignId, setSelectedCampaignId] = useState<number | null>(null);
   const [sampleSource,setSampleSource]=useState(()=>localStorage.getItem('tv7-remix-sample-source')??'');
   useEffect(()=>{localStorage.setItem('tv7-remix-sample-source',sampleSource);},[sampleSource]);
   const [libraryArtBusy,setLibraryArtBusy]=useState(false);
@@ -2672,6 +2707,7 @@ export default function App() {
   }, [libraryGroups]);
   useEffect(() => { window.localStorage.setItem(libraryDefaultsStorageKey, JSON.stringify(libraryDefaults)); }, [libraryDefaults]);
   const profileLibraryGroups = libraryGroups.filter((group) => (projectAssignments[group.key] ?? "personal") === activeProfileId);
+  const effectiveSampleSource = selectedSource(profileLibraryGroups.map(group => group.primary.media_path), sampleSource);
   const readyLibraryClips = profileLibraryGroups.flatMap((group) => group.copies.flatMap((video) =>
     uniqueLibraryClips(video.clips).filter((clip) => clip.output_path).map((clip, index) => ({
       id: `${video.media_path}:${clip.id}`, video, clip,
@@ -2785,7 +2821,7 @@ export default function App() {
     const phase=(message:string)=>{setLibraryArtStatus(message);setLibraryRenderProgress(null);setLibraryArtStarted(Date.now());setLibraryArtElapsed(0);};
     try{
       const fresh=await request<LibraryVideo[]>(base,token,"/v1/library/videos");
-      const groups=groupLibrary(fresh).filter(g=>(projectAssignments[g.key]??"personal")===activeProfileId&&(!sampleSource||g.primary.media_path===sampleSource));
+      const groups=groupLibrary(fresh).filter(g=>(projectAssignments[g.key]??"personal")===activeProfileId&&(!effectiveSampleSource||g.primary.media_path===effectiveSampleSource));
       for(let n=0;n<groups.length;n++){
         if(libraryArtStop.current)break;
         const group=groups[n]!;let video=group.primary;
@@ -2801,7 +2837,7 @@ export default function App() {
           const wordPath=await ensureWordTiming(video.media_path,video.clips.find(c=>c.word_transcript_path)?.word_transcript_path??clipRecovery?.find(v=>v.media_path===video.media_path)?.clips.find(c=>c.word_transcript_path)?.word_transcript_path);
           let drafts:ClipDraft[]=uniqueLibraryClips(video.clips).map(c=>({id:c.id,title:c.title,start:c.start,end:c.end,start_seconds:Number(c.start),end_seconds:Number(c.end),text:c.text,captionText:c.caption_text,cue_count:c.cue_count,burnSubtitles:true,postCopy:c.post_copy??undefined,proposalSource:c.proposal_source as ClipDraft["proposalSource"],remixSettings:c.remix_settings,...(c.output_path?{result:{output_path:c.output_path,duration_seconds:outputFrames(Number(c.end)-Number(c.start),c.remix_settings?.plan)/30,start_seconds:Number(c.start),end_seconds:Number(c.end),caption_text:c.caption_text}}:{})}));
           if(!drafts.length){
-            const maxClips=sampleSource?3:activeProfile.defaultClipCount;
+            const maxClips=effectiveSampleSource?3:activeProfile.defaultClipCount;
             if(accessToken){
               try{
                 phase(`Video ${n+1}/${groups.length}: selecting best clips with AI for ${group.title}…`);
@@ -2834,7 +2870,7 @@ export default function App() {
           }
         }catch(e){errors.push(`${group.title}: ${String(e)}`);setLibraryArtErrors(current=>({...current,[group.key]:String(e)}));}
       }
-      phase(`${libraryArtStop.current?"Shuffle stopped after the current clip":"Shuffle finished"}: ${rendered} rendered, ${reused} existing renders retained. Word box on every prepared clip.${skipped?` ${skipped} short sources skipped.`:""}${errors.length?` ${errors.length} items need attention: Details are shown on the source and clip cards. Resume shuffle retries missing outputs.`:" All sources completed; review before scheduling."}`);
+      phase(batchSummary(rendered, reused, skipped, errors.length, libraryArtStop.current));
     }catch(e){phase(`Shuffle interrupted: ${String(e)}. Saved clips are retained. Use Resume shuffle.`);}
     finally{setLibraryArtBusy(false);setBatchRendering(false);creationLock.current=false;await refreshLibrary();}
   }
@@ -2913,10 +2949,10 @@ export default function App() {
           <b>
             TV<span>7</span>
           </b>
-          <small>TV7 STUDIO</small>
+          <small title="Running Studio build">TV7 STUDIO · {__TV7_BUILD__}</small>
         </div>
         <div className="topbar-actions">
-          <label className="topbar-profile">Creator profile <select disabled={!workspaceLoaded || smartScheduleBusy || libraryArtBusy || batchRendering} aria-label="Active creator profile" value={activeProfileId} onChange={(event) => { const selected = profiles.find((profile) => profile.id === event.target.value); setActiveProfileId(event.target.value); if (selected) { setChannelUrl(selected.channelUrl); setClipCount(selected.defaultClipCount); setPlanSpacing(selected.daysBetweenPosts); } setPage("library"); }}>
+          <label className="topbar-profile">Creator profile <select disabled={!workspaceLoaded || producerSettingsBusy || smartScheduleBusy || libraryArtBusy || batchRendering} aria-label="Active creator profile" value={activeProfileId} onChange={(event) => { const selected = profiles.find((profile) => profile.id === event.target.value); setActiveProfileId(event.target.value); if (selected) { setChannelUrl(selected.channelUrl); setClipCount(selected.defaultClipCount); setPlanSpacing(selected.daysBetweenPosts); } setPage("library"); }}>
             {profiles.map((profile) => <option key={profile.id} value={profile.id}>{profile.name}</option>)}
           </select></label>
           <div role="status" className={"connection " + (ready ? "ready" : "")}>
@@ -2927,22 +2963,20 @@ export default function App() {
       <div className="layout">
         <nav className="sidebar" aria-label="Studio sections">
           <span className="kicker">WORKSPACE</span>
-          <button
-            className={page === "overview" ? "active" : ""}
-            onClick={() => setPage("overview")}
-          >
-            Overview
-          </button>
-          <button className={page === "ingest" ? "active" : ""} onClick={() => { setPage("ingest"); setChannelUrl(activeProfile.channelUrl); }}>Ingest</button>
-          <button className={page === "library" ? "active" : ""} onClick={() => setPage("library")}>Library</button>
-          {fileResult && <button className={page === "editor" ? "active" : ""} onClick={() => setPage("editor")}>Clip editor</button>}
-          <button className={page === "schedule" ? "active" : ""} onClick={() => setPage("schedule")}>Schedule</button>
-          <button className={page === "profile" ? "active" : ""} onClick={() => setPage("profile")}>Account</button>
+          <button className={page === "library" || (page === "campaigns" && campaignStartView === "watch") ? "active" : ""} onClick={() => setPage("library")}>Projects</button>
+          <button className={page === "campaigns" && campaignStartView === "release" ? "active" : ""} onClick={() => { setCampaignStartView("release"); setPage("campaigns"); }}>Release</button>
+          {fileResult && <button className={page === "editor" ? "active" : ""} onClick={() => setPage("editor")}>Local editor</button>}
+          <button className={page === "profile" ? "active" : ""} onClick={() => setPage("profile")}>Settings</button>
           <p>
             Media work runs on this computer. Schedule drafts use TV7 Backend.
           </p>
         </nav>
         <main className={page === "editor" ? "studio-edit-main" : ""}>
+          {page === "campaigns" && !workspaceLoaded && <p role="status">Loading creator workspace…</p>}
+          {page === "campaigns" && workspaceLoaded && <Suspense fallback={<p role="status">Loading campaigns…</p>}>
+            <CampaignWorkspace key={activeProfileId + signedInEmail + campaignStartView} accessToken={accessToken} profileId={activeProfileId} request={backendRequest} initialCampaignId={selectedCampaignId} engine={{base,token,ready}} settings={activeProfile.producerSettings} onCreateClips={openProjectMaster} initialView={campaignStartView} />
+          </Suspense>}
+
           {page === "overview" && (
             <>
               <span className="kicker">LOCAL WORKSPACE</span>
@@ -3004,17 +3038,26 @@ export default function App() {
           )}
           {page === "library" && <>
             <span className="kicker">LOCAL WORKSPACE</span><h1>Projects</h1>
-            <p className="lead">Choose a video or clip to edit, create clips, or add ready clips to your schedule.</p>
+            <p className="lead">Create clips from source videos, or review a producer’s trailer and finished clips.</p>
+            <div className="library-schedule-toolbar">
+              <button className="primary" onClick={() => setPage("ingest")}>Import a video</button>
+              <button className="secondary" onClick={() => { setSelectedCampaignId(null); setCampaignStartView("watch"); setPage("campaigns"); }}>Import release package</button>
+            </div>
+            {workspaceLoaded && <Suspense fallback={<p role="status">Loading release projects…</p>}>
+              <CampaignLibrary key={activeProfileId + signedInEmail} accessToken={accessToken} profileId={activeProfileId} request={backendRequest} onOpen={id => { setSelectedCampaignId(id); setCampaignStartView("watch"); setPage("campaigns"); }} onSignIn={() => setPage("profile")} />
+            </Suspense>}
             <section className="panel local-library" aria-label="Video projects">
-              <div className="library-heading"><div><h2>{sampleSource?"Sample video":"Videos"} <span>{sampleSource?1:profileLibraryGroups.length}</span></h2><p className="note">Media and rendered clips stay on this computer.</p></div><button className="secondary" onClick={() => void refreshLibrary()} disabled={libraryBusy}>{libraryBusy ? "Refreshing…" : "Refresh"}</button></div>
+              <div className="library-heading"><div><h2>Source videos <span>{profileLibraryGroups.length}</span></h2><p className="note">Media and rendered clips stay on this computer.</p></div><button className="secondary" onClick={() => void refreshLibrary()} disabled={libraryBusy}>{libraryBusy ? "Refreshing…" : "Refresh"}</button></div>
               {libraryError && <p role="alert" className="error">{libraryError}</p>}
-              {profileLibraryGroups.length === 0 && !libraryBusy && <p className="note">No videos in this profile. <button className="secondary" onClick={() => setPage("ingest")}>Import a video</button></p>}
-              <section className="sample-lab"><h3>One-video remix lab</h3><p>Focus on one source. Rebuild clears all local clip entries with Undo recovery, then directs and renders fresh sample clips. Source files are retained.</p><label>Sample video<select aria-label="Remix sample video" disabled={libraryArtBusy||batchRendering} value={sampleSource} onChange={e=>setSampleSource(e.target.value)}><option value="">Full Library</option>{profileLibraryGroups.map(g=><option key={g.key} value={g.primary.media_path}>{g.title}</option>)}</select></label>{sampleSource&&<button className="primary" disabled={libraryArtBusy||batchRendering||!accessToken||!ready} onClick={async()=>{if(await clearLibraryClips())await shuffleAllLibrary();}}>Rebuild sample with AI</button>}</section>
-              <div className="library-schedule-toolbar"><button className="primary" disabled={libraryArtBusy||batchRendering||!ready} onClick={()=>void shuffleAllLibrary()}>{libraryArtBusy?"Working…":sampleSource?"Remix sample":"Shuffle all"}</button><button className="secondary" disabled={libraryArtBusy||batchRendering||!ready} onClick={()=>void shuffleAllLibrary(true)}>Resume shuffle</button>{libraryArtBusy&&<button className="secondary" onClick={()=>{libraryArtStop.current=true;setLibraryArtStatus(current=>current+" Stop requested; finishing current clip.");}}>Stop after clip</button>}<button className="secondary" disabled={libraryArtBusy||batchRendering} onClick={()=>void clearLibraryClips()}>Clear clips</button>{clipRecovery&&<button className="secondary" disabled={libraryArtBusy||batchRendering} onClick={()=>void clearLibraryClips(true)}>Undo clear</button>}<span>Medium · 2 posts daily · 12:00 / 19:00</span><button className="primary" disabled={smartScheduleBusy || batchRendering || !readyLibraryClips.length} onClick={() => void buildSmartSchedule()}>{smartScheduleBusy ? "Preparing…" : "Smart schedule"}</button><button className="secondary" disabled={smartScheduleBusy || batchRendering || !readyLibraryClips.length} onClick={() => void buildSmartSchedule()}>Regenerate schedule</button><button className="secondary" disabled={smartScheduleBusy || planBusy || !accessToken} onClick={() => setClearSchedulePrompt(true)}>Clear schedule</button></div>
-              {libraryArtStatus&&<p role="status">{libraryArtStatus}{libraryArtBusy?` · ${libraryArtElapsed}s in this step${libraryRenderProgress!==null?` · ${libraryRenderProgress}% rendered`:""}`:""}</p>}
+              {profileLibraryGroups.length === 0 && !libraryBusy && <p className="note">No local source videos in this profile. Producer release projects are listed above. <button className="secondary" onClick={() => setPage("ingest")}>Import a video</button></p>}
+              <details className="library-advanced"><summary>Advanced source remix and bulk actions</summary><section className="sample-lab"><h3>Source remix lab</h3><p>Focus on one source. Rebuild clears all local clip entries with Undo recovery, then directs and renders fresh sample clips. Source files are retained.</p><label>Sample video<select aria-label="Remix sample video" disabled={libraryArtBusy||batchRendering} value={effectiveSampleSource} onChange={e=>setSampleSource(e.target.value)}><option value="">Full Library</option>{profileLibraryGroups.map(g=><option key={g.key} value={g.primary.media_path}>{g.title}</option>)}</select></label>{effectiveSampleSource&&<button className="primary" disabled={libraryArtBusy||batchRendering||!accessToken||!ready} onClick={async()=>{if(await clearLibraryClips())await shuffleAllLibrary();}}>Rebuild sample with AI</button>}</section>
+              <div className="library-schedule-toolbar"><button className="primary" disabled={libraryArtBusy||batchRendering||!ready||!profileLibraryGroups.length} onClick={()=>void shuffleAllLibrary()}>{libraryArtBusy?"Working…":effectiveSampleSource?"Remix sample":"Shuffle all"}</button><button className="secondary" disabled={libraryArtBusy||batchRendering||!ready||!profileLibraryGroups.length} onClick={()=>void shuffleAllLibrary(true)}>Resume shuffle</button><button className="secondary" disabled={libraryArtBusy||batchRendering} onClick={()=>void clearLibraryClips()}>Clear clips</button>{clipRecovery&&<button className="secondary" disabled={libraryArtBusy||batchRendering} onClick={()=>void clearLibraryClips(true)}>Undo clear</button>}<span>Medium · 2 posts daily · 12:00 / 19:00</span><button className="primary" disabled={smartScheduleBusy || batchRendering || !readyLibraryClips.length} onClick={() => void buildSmartSchedule()}>{smartScheduleBusy ? "Preparing…" : "Smart schedule"}</button><button className="secondary" disabled={smartScheduleBusy || batchRendering || !readyLibraryClips.length} onClick={() => void buildSmartSchedule()}>Regenerate schedule</button><button className="secondary" disabled={smartScheduleBusy || planBusy || !accessToken} onClick={() => setClearSchedulePrompt(true)}>Clear schedule</button></div>
+              </details>
+              {libraryArtBusy&&<button className="secondary" onClick={()=>{libraryArtStop.current=true;setLibraryArtStatus(current=>current+" Stop requested; finishing current clip.");}}>Stop after clip</button>}
+              {libraryArtStatus&&<p role="status">{libraryArtStatus.startsWith("Shuffle finished: 0 rendered, 0 existing renders retained.") ? "Previous shuffle produced no clips. Choose a source video to begin." : libraryArtStatus}{libraryArtBusy?` · ${libraryArtElapsed}s in this step${libraryRenderProgress!==null?` · ${libraryRenderProgress}% rendered`:""}`:""}</p>}
               {clearSchedulePrompt && <section className="library-schedule-notice" role="alertdialog" aria-label="Clear schedule confirmation"><p>Cancel all future releases for {activeProfile.name} in this app, Backend and connected accounts? Uploaded videos stay available; published posts remain live.</p><button className="primary" disabled={smartScheduleBusy} onClick={() => void clearEverySchedule()}>{smartScheduleBusy ? "Clearing…" : "Clear all future releases"}</button><button className="secondary" disabled={smartScheduleBusy} onClick={() => setClearSchedulePrompt(false)}>Keep schedule</button></section>}
               {libraryScheduleNotice && <div className="library-schedule-notice" role="status">{libraryScheduleNotice} {scheduleUndo && !planBusy && <button className="secondary" onClick={() => { if (scheduleUndo.addedIds.some(id => schedulePlan?.items.find(item => item.id === id)?.status !== "pending")) return; setSchedulePlan(current => { if (!current || current.profileId !== activeProfileId) return current; if (scheduleUndo.regenerate) return scheduleUndo.previous; const items = current.items.filter(item => !scheduleUndo.addedIds.includes(item.id)); return items.length ? { ...current, items } : scheduleUndo.previous; }); setScheduleUndo(null); setLibraryScheduleNotice("Removed the last addition from the local plan."); }}>Undo</button>} <button className="secondary" onClick={() => setPage("schedule")}>View schedule</button></div>}
-              <div className="library-list">{activeLibraryGroups.filter(g=>!sampleSource||g.primary.media_path===sampleSource).map(renderLibraryGroup)}</div>
+              <div className="library-list">{activeLibraryGroups.filter(g=>!effectiveSampleSource||g.primary.media_path===effectiveSampleSource).map(renderLibraryGroup)}</div>
             </section>
           </>}
           {(page === "ingest" || page === "editor" || page === "schedule") && <>
@@ -3614,9 +3657,10 @@ export default function App() {
               {page === "editor" && <p className="note">Clip proposals come from transcript timing. Review ranges on the timeline before rendering.</p>}
             </>}
           {page === "profile" && <>
-            <span className="kicker">TV7 ACCOUNT</span><h1>Account</h1>
+            <span className="kicker">TV7 ACCOUNT</span><h1>Settings</h1>
             <p className="lead">One TV7 account can run several creator profiles. Each profile owns its source videos, release plan, and connected destinations.</p>
             {workspaceError && <p role="alert" className="error">Profile storage: {workspaceError}</p>}
+            <ProducerSettingsImport key={activeProfile.id} current={activeProfile.producerSettings} profileName={activeProfile.name} disabled={!workspaceLoaded || producerSettingsBusy} apply={applyProducerSettings}/>
             <section className="panel profile-panel">
               <div className="heading"><div><h2>{signedInEmail || "TV7 account"}</h2><p className="note">Your TV7 account owns cloud assets, connections, and schedule drafts.</p></div>
                 {accessToken && <button type="button" className="secondary" onClick={signOut}>Sign out</button>}</div>
@@ -3631,24 +3675,24 @@ export default function App() {
                 <p className="note">This disposable local test account uses the current password in <code>tv7-core/docs/.tmp/dev-browser-stack/automation-password</code>. Browser autofill may have an older password. Use a separate TV7 account for real social connections.</p>}
             </section>
             <section className="panel profile-panel">
-              <div className="heading"><div><h2>Creator profiles</h2><p className="note">Choose a profile to edit its channel, clips, and publishing accounts.</p></div><button className="secondary" type="button" disabled={!workspaceLoaded} onClick={addProfile}>New profile</button></div>
-              <div className="account-profile-list">{profiles.map((profile) => <button type="button" key={profile.id} className={profile.id === activeProfileId ? "account-profile active" : "account-profile"} onClick={() => { setActiveProfileId(profile.id); setChannelUrl(profile.channelUrl); setClipCount(profile.defaultClipCount); setPlanSpacing(profile.daysBetweenPosts); }}>
-                <strong>{profile.name}</strong><span>{profile.channelUrl || "No source channel"}</span></button>)}</div>
-              <h3>{activeProfile.name} settings</h3>
-              <label>Profile name<input disabled={!workspaceLoaded} value={activeProfile.name} onChange={(event) => updateProfile({ name: event.target.value })} /></label>
-              <label>YouTube source channel<input disabled={!workspaceLoaded} type="url" placeholder="https://www.youtube.com/@yourchannel" value={activeProfile.channelUrl} onChange={(event) => updateProfile({ channelUrl: event.target.value })} /></label>
+              <div className="heading"><div><h2>Creator profiles</h2><p className="note">Choose a profile to edit its channel, clips, and publishing accounts.</p></div><button className="secondary" type="button" disabled={!workspaceLoaded || producerSettingsBusy} onClick={addProfile}>New profile</button></div>
+              <div className="account-profile-list">{profiles.map((profile) => <button type="button" disabled={producerSettingsBusy} key={profile.id} className={profile.id === activeProfileId ? "account-profile active" : "account-profile"} onClick={() => { setActiveProfileId(profile.id); setChannelUrl(profile.channelUrl); setClipCount(profile.defaultClipCount); setPlanSpacing(profile.daysBetweenPosts); }}>
+                <strong>{profile.name}</strong><span>{profile.producerSettings?.producer_namespace || profile.channelUrl || "Local creator"}</span></button>)}</div>
+              <details><summary>Local source and channel defaults</summary><h3>{activeProfile.name} settings</h3>
+              <label>Profile name<input disabled={!workspaceLoaded || producerSettingsBusy} value={activeProfile.name} onChange={(event) => updateProfile({ name: event.target.value })} /></label>
+              <label>YouTube source channel<input disabled={!workspaceLoaded || producerSettingsBusy} type="url" placeholder="https://www.youtube.com/@yourchannel" value={activeProfile.channelUrl} onChange={(event) => updateProfile({ channelUrl: event.target.value })} /></label>
               <div className="form-row">
-                <label>Clips per video<input disabled={!workspaceLoaded} type="number" min="1" max="12" value={activeProfile.defaultClipCount} onChange={(event) => updateProfile({ defaultClipCount: Math.max(1, Math.min(12, Number(event.target.value) || 1)) })} /></label>
-                <label>Days between posts<input disabled={!workspaceLoaded} type="number" min="1" max="30" value={activeProfile.daysBetweenPosts} onChange={(event) => updateProfile({ daysBetweenPosts: Math.max(1, Math.min(30, Number(event.target.value) || 1)) })} /></label>
+                <label>Clips per video<input disabled={!workspaceLoaded || producerSettingsBusy} type="number" min="1" max="12" value={activeProfile.defaultClipCount} onChange={(event) => updateProfile({ defaultClipCount: Math.max(1, Math.min(12, Number(event.target.value) || 1)) })} /></label>
+                <label>Days between posts<input disabled={!workspaceLoaded || producerSettingsBusy} type="number" min="1" max="30" value={activeProfile.daysBetweenPosts} onChange={(event) => updateProfile({ daysBetweenPosts: Math.max(1, Math.min(30, Number(event.target.value) || 1)) })} /></label>
               </div>
-              <button className="primary" type="button" onClick={() => { setChannelUrl(activeProfile.channelUrl); setClipCount(activeProfile.defaultClipCount); setPage("ingest"); }}>Discover channel videos →</button>
+              <button className="primary" type="button" onClick={() => { setChannelUrl(activeProfile.channelUrl); setClipCount(activeProfile.defaultClipCount); setPage("ingest"); }}>Discover channel videos →</button></details>
             </section>
             {accessToken ? <SocialConnections profileName={activeProfile.name} providers={socialScope.auth === accessToken ? socialProviders : []} connections={socialScope.auth === accessToken && socialScope.profileId === activeProfileId ? socialConnections : []}
               busy={connectionBusy} pending={pendingSocialLogin?.profileId === activeProfileId ? pendingSocialLogin : null} error={connectionError}
               onConnect={(platform) => void beginSocialConnection(platform)} onDisconnect={(connection) => void disconnectSocialAccount(connection)}
               onRefresh={() => void checkSocialConnections()} onCancelLogin={() => setPendingSocialLogin(null)} onOpenLogin={() => { if (pendingSocialLogin) void beginSocialConnection(pendingSocialLogin.platform); }} />
               : <section className="panel"><h2>Destinations for {activeProfile.name}</h2><p className="note">Sign in above to connect YouTube, Instagram, and TikTok accounts.</p></section>}
-            <section className="panel"><h2>Local storage</h2>
+            <section className="panel"><details><summary>Storage and maintenance</summary><h2>Local storage</h2>
               <p className="note">{library.length} catalog records · {libraryGroups.length} source projects. Consolidation retains every saved clip and removes only byte-identical extra source files.</p>
               <button type="button" className="secondary" disabled={consolidateBusy || !ready} onClick={async () => { setConsolidateBusy(true); setConsolidateMessage(""); try { const result = await request<{ projects_updated: number; duplicate_sources_removed: number; clips_preserved: number }>(base, token, "/v1/library/consolidate", { method: "POST" }); setConsolidateMessage(`Updated ${result.projects_updated} projects, removed ${result.duplicate_sources_removed} exact source copies, and kept ${result.clips_preserved} clips.`); await refreshLibrary(); } catch (error) { setConsolidateMessage(String(error)); } finally { setConsolidateBusy(false); } }}>
                 {consolidateBusy ? "Consolidating…" : "Consolidate exact copies"}
@@ -3661,7 +3705,7 @@ export default function App() {
                 {unlinkedSelected && previewUrl && <video controls src={previewUrl} aria-label="Older rendered clip preview" className="clip-preview" />}
                 {unlinkedSelected && previewError && <p role="alert" className="error">{previewError}</p>}
               </details>}
-            </section>
+            </details></section>
           </>}
           {page === "ingest" && (
             <>
