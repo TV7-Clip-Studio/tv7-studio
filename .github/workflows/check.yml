@@ -12,7 +12,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: TV7-Clip-Studio/tv7-engine
-          ref: ca4d0e45a135533113f30c93b647736989b50f5b
+          ref: cf304232de90568ed512e4a3c65a8a607ffc6628
           path: tv7-engine
       - uses: actions/setup-node@v4
         with:
