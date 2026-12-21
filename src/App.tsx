@@ -15,6 +15,7 @@ import {patchBatchClip} from "./batch-state";
 import MemeLibrary from "./remix/MemeLibrary";
 import {outputFrames,type CutawayMedia} from "./remix/cutaways";
 import type {RemixPlan} from "./remix/plan";
+import {directorBrief,keepLockedCues,validateLockedCues} from "./remix/personality";
 import {defaultRemixSettings} from "./remix/settings";
 import type {RemixSettings} from "./remix/settings";
 
@@ -1775,6 +1776,7 @@ export default function App() {
     finally { if (delegated) await request(base, token, "/v1/ai/cloud-token", { method: "DELETE" }).catch(() => {}); setTranslationBusy(false); setTranslationConsent(false); }
   }
   async function directClip(clip:ClipDraft,context?:LibraryVideo){
+    validateLockedCues(clip.remixSettings?.plan,clip.remixSettings?.lockedCueIds??[],Number(clip.end)-Number(clip.start));
     if(!accessToken)throw new Error("Sign in to TV7 in Account to use the AI director.");
     const mediaPath=context?.media_path??fileResult?.media_path;
     if(!mediaPath)throw new Error("Open a source video first.");
@@ -1782,8 +1784,9 @@ export default function App() {
     const cloudToken=await backendRequest("/api/v1/cloud-ai/engine-token",accessToken,{method:"POST"});
     await request(base,token,"/v1/ai/cloud-token",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(cloudToken)});
     try{
-      const result=await request<{plan:RemixPlan;model:string}>(base,token,"/v1/ai/remix-plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({word_path:wordPath,start:Number(clip.start),end:Number(clip.end),source_title:(context?.title??fileResult?.name??"Source video").slice(0,200),direction:"Punchy Argentine comedy. Open at 0.0s with a scroll-stopping clickbait hook banner/freeze_banner, then accent the strongest setups, reversals and punchlines with a well-timed full-frame reaction cutaway, original reaction cards, short sound stings and camera accents. Leave clean breathing room between beats."})});
-      return {...(clip.remixSettings??defaultRemixSettings()),plan:result.plan};
+      const result=await request<{plan:RemixPlan;model:string}>(base,token,"/v1/ai/remix-plan",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({word_path:wordPath,start:Number(clip.start),end:Number(clip.end),source_title:(context?.title??fileResult?.name??"Source video").slice(0,200),direction:directorBrief(clip.remixSettings?.personality,clip.remixSettings?.personalityIntensity)})});
+      const settings=clip.remixSettings??defaultRemixSettings();
+      return {...settings,plan:keepLockedCues(settings.plan,result.plan,settings.lockedCueIds??[],Number(clip.end)-Number(clip.start))};
     }finally{await request(base,token,"/v1/ai/cloud-token",{method:"DELETE"}).catch(()=>{});}
   }
   const postCopyLock = useRef(false);

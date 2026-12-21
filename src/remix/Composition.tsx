@@ -1,6 +1,6 @@
 import React, {useMemo} from "react";
-import {useAudioData} from "@remotion/media-utils";
-import { Audio, Freeze, Sequence, staticFile, AbsoluteFill, OffthreadVideo, useCurrentFrame } from 'remotion';
+import {getAudioData} from "@remotion/media-utils";
+import { Audio, Freeze, Sequence, staticFile, AbsoluteFill, OffthreadVideo, useDelayRender, useCurrentFrame } from 'remotion';
 import {treatments,type RemixProps} from "./model";
 import FilteredVideo from "./FilteredVideo";
 import VJBackground from "./VJBackground";
@@ -10,6 +10,30 @@ import PlanOverlays from "./PlanOverlays";
 import {activeEdits,editEnvelope} from "./plan";
 import ArtOverlays from "./ArtOverlays";
 import {artEvents} from "./art";
+// A silent video has no decodable waveform. Keep its video and effects playable.
+function useOptionalWaveform(src: string) {
+ const [data, setData] = React.useState<{src: string; audio: Awaited<ReturnType<typeof getAudioData>>} | null>(null);
+ const {delayRender, continueRender, cancelRender} = useDelayRender();
+ React.useLayoutEffect(() => {
+   const handle = delayRender("Reading optional source waveform");
+   let active = true;
+   const finish = () => {
+     if (!active) return;
+     active = false;
+     continueRender(handle);
+   };
+   getAudioData(src).then(audio => {
+     if (active) setData({src, audio});
+   }).catch(error => {
+     if (!active) return;
+     if (error?.name !== "EncodingError") cancelRender(error);
+     else console.warn("Source waveform unavailable. Using neutral audio analysis.");
+   }).finally(finish);
+   return finish;
+ }, [src, delayRender, continueRender, cancelRender]);
+ return data?.src === src ? data.audio : null;
+}
+
 function SourceComposition({src,start,duration,words:allWords,treatment,settings:recipe,offset=0}:RemixProps&{offset?:number}) {
  const words=allWords.filter(w=>w.end_seconds>start&&w.start_seconds<start+duration);
  const frame=useCurrentFrame()+offset, time=frame/30+start;
@@ -25,7 +49,7 @@ function SourceComposition({src,start,duration,words:allWords,treatment,settings
  const backgroundEdit=planned.find(e=>e.tool==='background');
  const settings=plan?{...baseSettings,effect:(motion?.tool==='zoom'?'impact':motion?.tool??(hookEdit?.value==='freeze_banner'?'freeze':hookEdit?'impact':'none')) as typeof baseSettings.effect,background:(backgroundEdit?.value??'blur') as typeof baseSettings.background,backgroundIntensity:backgroundEdit?.amount??0,sound:'none' as const}:baseSettings;
  const theme={...treatments[treatment],...(settings.palette?{accent:{yellow:'#FFE600',cyan:'#00F0FF',pink:'#FF75D6',lime:'#D0F26B',orange:'#FFAB40'}[settings.palette]}:{})};
- const audio=useAudioData(src);
+ const audio=useOptionalWaveform(src);
  const peak=useMemo(()=>{
    if(!audio)return 1;
    const from=Math.max(0,Math.round(start*audio.sampleRate));const to=Math.round((start+duration)*audio.sampleRate);
@@ -52,7 +76,7 @@ function SourceComposition({src,start,duration,words:allWords,treatment,settings
   {(plan||settings.effect==='freeze')&&<Audio src={src} trimBefore={Math.round(mediaStart*30)} volume={gains.dialogue}/>}
   <div style={{position:'absolute',top:460,left:40,width:1000,height:563,overflow:'hidden',border:treatment==='editorial'?'12px solid white':'none',boxShadow:'0 18px 50px #0004',transform:`rotate(${treatment==='editorial'?-1:0}deg)`}}><div style={{position:'absolute',inset:0,transform:`translateX(${shift}px) scale(${scale})`}}>{plan?<Freeze frame={holdFrame-offset}><FilteredVideo src={src} start={mediaStart} settings={settings} strength={strength} elapsed={elapsed} volume={0}/></Freeze>:settings.effect==='freeze'?<Freeze frame={holdFrame-offset}><OffthreadVideo src={src} trimBefore={Math.round(mediaStart*30)} muted style={{width:'100%',height:'100%',objectFit:'contain'}}/></Freeze>:settings.effect==='none'?<OffthreadVideo src={src} trimBefore={Math.round(mediaStart*30)} volume={gains.dialogue} style={{width:'100%',height:'100%',objectFit:'contain'}}/>:<FilteredVideo src={src} start={mediaStart} settings={settings} strength={strength} elapsed={elapsed} volume={gains.dialogue}/>}</div></div>
   {!plan&&<ArtOverlays settings={settings} envelope={backgroundEnvelope} elapsed={elapsed} reaction={reaction} accent={theme.accent}/>}
-  {plan&&<PlanOverlays plan={plan} time={frame/30} offset={offset} accent={theme.accent}/>}
+  {plan&&<PlanOverlays showHookBadge={!settings.personality} plan={plan} time={frame/30} offset={offset} accent={theme.accent}/>}
   <div style={{position:'absolute',top:1200,left:90,right:90,height:360,display:'flex',justifyContent:'center',alignItems:'flex-start',alignContent:'flex-start',flexWrap:'wrap',gap:14,fontSize:64,lineHeight:1.45,fontWeight:800,textAlign:'center'}}>{group.map((w,i)=><span key={i} style={{padding:'2px 14px',borderRadius:treatment==='retro'?0:12,background:time>=w.start_seconds&&time<w.end_seconds?theme.accent:'transparent',color:time>=w.start_seconds&&time<w.end_seconds?(treatment==='editorial'?'white':'#111'):theme.ink,textShadow:treatment==='editorial'||(time>=w.start_seconds&&time<w.end_seconds)?'none':'0 3px 5px #000'}}>{w.text}</span>)}</div>
   <div style={{position:'absolute',left:76,top:treatment==='editorial'?385:350,width:90,height:8,background:theme.accent}}/>
   {treatment==='retro'&&<div style={{position:'absolute',top:330,right:76,fontFamily:'monospace',fontSize:26,letterSpacing:5,color:theme.accent,border:`2px solid ${theme.accent}`,padding:'12px 20px'}}>ON AIR</div>}

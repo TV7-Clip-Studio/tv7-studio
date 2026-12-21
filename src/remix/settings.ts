@@ -1,8 +1,12 @@
+import type {Personality} from './personality';
 import type {RemixPlan} from './plan';
 import type {Treatment, Word} from './model';
 export type RemixSettings = {
   treatment: Treatment;
   plan?: RemixPlan;
+  personality?: Personality;
+  personalityIntensity?: number;
+  lockedCueIds?: string[];
   palette?: 'yellow'|'cyan'|'pink'|'lime'|'orange';
   artPack?: 'none' | 'comic' | 'collage' | 'neon' | 'psychedelic' | 'minimal';
   artIntensity?: number;

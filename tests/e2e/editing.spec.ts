@@ -45,6 +45,22 @@ test("import, edit, preview, and reopen a saved clip", async ({ page }) => {
   const project = page.getByRole("button", { name: /^local-fixture\.mp4 .*1 clip/ });
   await project.click();
   await expect(page.getByLabel("Selected rendered clip preview")).toBeVisible();
+
+  await page.getByRole("button", { name: "Remix", exact: true }).click();
+  const previewErrors: string[] = [];
+  page.on("pageerror", error => previewErrors.push(error.message));
+  const personalitySaved = page.waitForResponse(response =>
+    response.ok() && response.url().endsWith("/v1/library/videos") &&
+    response.request().method() === "POST" &&
+    (response.request().postData() ?? "").includes('"personality":"arcade"'));
+  await page.getByRole("combobox", { name: "Personality", exact: true }).selectOption("arcade");
+  await personalitySaved;
+  await page.reload();
+  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await project.click();
+  await page.getByRole("button", { name: "Remix", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "Personality", exact: true })).toHaveValue("arcade");
+  expect(previewErrors).toEqual([]);
 });
 
 test("discover and ingest a selected channel video and find its render in Schedule", async ({ page }) => {
