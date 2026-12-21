@@ -216,15 +216,11 @@ export default function CampaignWorkspace({
     "/api/v1/campaigns?creator_profile_id=" + encodeURIComponent(profileId);
   useEffect(() => {
     const version = ++generation.current;
-    queueMicrotask(() => {
-      if (generation.current === version) {
-        setCampaigns([]);
-        setSelected(null);
-        setError("");
-        setBusy(false);
-        setNotice("");
-      }
-    });
+    setCampaigns([]);
+    setSelected(null);
+    setError("");
+    setBusy(false);
+    setNotice("");
     if (!accessToken) return;
     void request<Campaign[]>(listPath, accessToken)
       .then((rows) => {

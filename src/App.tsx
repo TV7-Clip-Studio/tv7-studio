@@ -2971,6 +2971,8 @@ export default function App() {
         <nav className="sidebar" aria-label="Studio sections">
           <span className="kicker">WORKSPACE</span>
           <button className={page === "library" || (page === "campaigns" && campaignStartView === "watch") ? "active" : ""} onClick={() => setPage("library")}>Projects</button>
+          <button className={page === "ingest" ? "active" : ""} onClick={() => { setPage("ingest"); setChannelUrl(activeProfile.channelUrl); }}>Ingest</button>
+          <button className={page === "schedule" ? "active" : ""} onClick={() => setPage("schedule")}>Schedule</button>
           <button className={page === "campaigns" && campaignStartView === "release" ? "active" : ""} onClick={() => { setCampaignStartView("release"); setPage("campaigns"); }}>Release</button>
           {fileResult && <button className={page === "editor" ? "active" : ""} onClick={() => setPage("editor")}>Local editor</button>}
           <button className={page === "profile" ? "active" : ""} onClick={() => setPage("profile")}>Settings</button>
