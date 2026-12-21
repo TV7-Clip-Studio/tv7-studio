@@ -126,3 +126,10 @@ export function parseProducerSettings(value: unknown): ProducerSettings {
     );
   return source as unknown as ProducerSettings;
 }
+
+// Supporting Engines serialize the optional field as null on unconfigured profiles.
+export function requireProducerSupport(profiles: object[]) {
+  if (!profiles.length || !profiles.every(p => Object.prototype.hasOwnProperty.call(p, "producerSettings"))) {
+    throw new Error("Update Engine before importing producer settings.");
+  }
+}

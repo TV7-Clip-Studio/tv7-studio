@@ -11,7 +11,7 @@ const source = ts.transpileModule(
     },
   },
 ).outputText;
-const { parseProducerSettings } = await import(
+const { parseProducerSettings, requireProducerSupport } = await import(
   `data:text/javascript;base64,${Buffer.from(source).toString("base64")}`
 );
 const fixture = () => ({
@@ -64,4 +64,10 @@ test("invalid policy, timezones, destinations and intensity are rejected", () =>
     change(settings);
     assert.throws(() => parseProducerSettings(settings));
   }
+});
+
+test("detect old Engines before changing any profile fields", () => {
+  assert.throws(() => requireProducerSupport([{ id: "legacy" }]), /Update Engine/);
+  assert.throws(() => requireProducerSupport([]), /Update Engine/);
+  assert.doesNotThrow(() => requireProducerSupport([{ producerSettings: null }]));
 });

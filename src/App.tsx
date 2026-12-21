@@ -7,7 +7,7 @@ import { defaultSubtitleStyle, normalizeSubtitleStyle, withWordTiming, colorForC
 import "./App.css";
 import { releaseSlot, nextFreeSlots, shuffledUniqueClips } from "./schedule";
 import ProducerSettingsImport from "./components/ProducerSettingsImport";
-import type { ProducerSettings } from "./producer-settings";
+import { requireProducerSupport, type ProducerSettings } from "./producer-settings";
 import type { Asset as ProjectAsset } from "./campaigns";
 import { selectedSource, batchSummary } from "./campaigns";
 import { accountSession, saveSession, sessionChanged, sessionToken, type AccountSession } from "./session";
@@ -546,6 +546,13 @@ export default function App() {
   }, [base, token, workspaceLoaded, profiles, activeProfileId, projectAssignments]);
   async function applyProducerSettings(settings: ProducerSettings) {
     setProducerSettingsBusy(true);
+    try {
+      const current = await request<CreatorWorkspace>(base, token, "/v1/workspace");
+      requireProducerSupport(current.profiles);
+    } catch (error) {
+      setProducerSettingsBusy(false);
+      throw error;
+    }
     window.clearTimeout(workspaceTimer.current);
     const updated = profiles.map(profile => profile.id === activeProfileId ? {
       ...profile, name: settings.display_name, producerSettings: settings,
