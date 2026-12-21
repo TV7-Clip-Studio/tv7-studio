@@ -37,11 +37,11 @@ test("import, edit, preview, and reopen a saved clip", async ({ page }) => {
   await page.locator('input[type="file"][accept*="video"]').setInputFiles(join(fixtures, "local-fixture.mp4"));
   await expect(page.getByRole("heading", { name: "Clip editor" })).toBeVisible();
   await renderClip(page);
-  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
   // The Library shows the ready status after the debounced catalog save.
   await expect(page.getByRole("img", { name: "Clip ready", exact: true })).toBeVisible();
   await page.reload();
-  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
   const project = page.getByRole("button", { name: /^local-fixture\.mp4 .*1 clip/ });
   await project.click();
   await expect(page.getByLabel("Selected rendered clip preview")).toBeVisible();
@@ -56,7 +56,7 @@ test("import, edit, preview, and reopen a saved clip", async ({ page }) => {
   await page.getByRole("combobox", { name: "Personality", exact: true }).selectOption("arcade");
   await personalitySaved;
   await page.reload();
-  await page.getByRole("button", { name: "Library", exact: true }).click();
+  await page.getByRole("button", { name: "Projects", exact: true }).click();
   await project.click();
   await page.getByRole("button", { name: "Remix", exact: true }).click();
   await expect(page.getByRole("combobox", { name: "Personality", exact: true })).toHaveValue("arcade");
